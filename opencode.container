@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenCode Web UI and Agent Server
+
+[Container]
+Image=ghcr.io/anomalyco/opencode:latest
+Exec=serve --hostname 0.0.0.0 --port 4096
+PublishPort=4096:4096
+
+Secret=opencode_password,type=env,target=OPENCODE_SERVER_PASSWORD
+
+Volume=opencode-data:/root/.local/share/opencode:Z
+Volume=opencode-config:/root/.config/opencode:Z
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target default.target
