@@ -57,3 +57,23 @@ podman run --rm -it --userns=keep-id --pid=host --pull=newer \
   ghcr.io/orches-team/orches init \
   https://github.com/purylte/orches-otomos.git
 ```
+
+## Tailscale
+
+Install Tailscale natively on the Fedora host so all rootless containers are reachable over Tailnet.
+
+```bash
+# Install and enable Tailscale on Fedora
+sudo dnf config-manager addrepo --from-repofile=https://tailscale.com
+sudo dnf install -y tailscale
+sudo systemctl enable --now tailscaled
+sudo tailscale up
+
+# Allow Tailnet traffic to reach host ports
+sudo firewall-cmd --permanent --zone=trusted --add-interface=tailscale0
+sudo firewall-cmd --reload
+
+# Expose OpenCode Web UI over HTTPS via MagicDNS
+sudo tailscale serve --bg 4096
+```
+
