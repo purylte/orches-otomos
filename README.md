@@ -8,9 +8,9 @@ My homelab containers, deployed with quadlet using [orches](https://github.com/o
 | -------------- | ----------------- | ------------------------------------------------------------------------- |
 | Technitium DNS | 53, 5380 (web UI) | volumes `technitium-*`                                                    |
 | Immich         | 2283              | library at `/var/mnt/data/immich/library`, DB in volume `immich-postgres` |
-| copyparty      | 3923              | `/var/mnt/data/copyparty`, config in `copyparty.conf`                     |
+| OpenCode       | 4096              | volumes `opencode-data`, `opencode-config` (no host workspace mounted)    |
 
-Two secrets are created by hand and never stored in git: `immich_db_password` and `copyparty_private` (copyparty accounts and private volumes).
+Three secrets are created by hand and never stored in git: `immich_db_password`, `copyparty_private` (copyparty accounts and private volumes), and `opencode_password` (Web UI login password).
 
 ## Setup
 
@@ -29,6 +29,7 @@ sudo chown -R $USER:$USER /var/mnt/data/immich/library /var/mnt/data/copyparty
 
 # Secrets, created before orches starts
 tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 | podman secret create immich_db_password -
+tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 | podman secret create opencode_password -
 
 umask 077
 nano ~/copyparty-private.conf   # example in copyparty-private.example
@@ -38,7 +39,7 @@ shred -u ~/copyparty-private.conf
 # Firewall: allow SSH and the services from the LAN only
 LAN=192.168.1.0/24
 sudo firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$LAN service name=ssh accept"
-for p in 53/tcp 53/udp 5380/tcp 2283/tcp 3923/tcp; do
+for p in 53/tcp 53/udp 5380/tcp 2283/tcp 3923/tcp 4096/tcp; do
   sudo firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$LAN port port=${p%/*} protocol=${p#*/} accept"
 done
 sudo firewall-cmd --permanent --remove-service=ssh --remove-service=cockpit || true
