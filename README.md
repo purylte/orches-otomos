@@ -4,11 +4,12 @@ My homelab containers, deployed with quadlet using [orches](https://github.com/o
 
 ## Services
 
-| Service        | Port              | Data                                                                      |
-| -------------- | ----------------- | ------------------------------------------------------------------------- |
-| Technitium DNS | 53, 5380 (web UI) | volumes `technitium-*`                                                    |
-| Immich         | 2283              | library at `/var/mnt/data/immich/library`, DB in volume `immich-postgres` |
-| OpenCode       | 4096              | volumes `opencode-data`, `opencode-config` (no host workspace mounted)    |
+| Service | Port | Data |
+| --- | --- | --- |
+| Technitium DNS | 53, 5380 (web UI) | volumes `technitium-*` |
+| Immich | 2283 | library at `/var/mnt/data/immich/library`, DB in volume `immich-postgres` |
+| Copyparty | 3923 | files at `/var/mnt/data/copyparty`, served as `/public`, `/shared`, `/workspaces` and private volumes |
+| OpenCode | 4096 | volumes `opencode-data`, `opencode-config`; workspace at `/var/mnt/data/copyparty/workspaces` mounted at `/root/workspaces` |
 
 Three secrets are created by hand and never stored in git: `immich_db_password`, `copyparty_private` (copyparty accounts and private volumes), and `opencode_password` (Web UI login password).
 
@@ -16,14 +17,14 @@ Three secrets are created by hand and never stored in git: `immich_db_password`,
 
 The data disk mounted at `/var/mnt/data`.
 
-```bash
+```
 # Let rootless Podman bind port 53, and start user services at boot
 echo "net.ipv4.ip_unprivileged_port_start=53" | sudo tee /etc/sysctl.d/50-unprivileged-ports.conf
 sudo sysctl --system
 loginctl enable-linger $(whoami)
 
 # Data directories
-sudo mkdir -p /var/mnt/data/immich/library /var/mnt/data/copyparty/{public,shared}
+sudo mkdir -p /var/mnt/data/immich/library /var/mnt/data/copyparty/{public,shared,workspaces}
 # (plus any private copyparty folders defined in the secret below)
 sudo chown -R $USER:$USER /var/mnt/data/immich/library /var/mnt/data/copyparty
 
@@ -58,15 +59,33 @@ podman run --rm -it --userns=keep-id --pid=host --pull=newer \
   https://github.com/purylte/orches-otomos.git
 ```
 
+`/var/mnt/data/copyparty` is mounted with the shared SELinux label (`:z`) because both Copyparty and OpenCode access it. Do not change it to `:Z`.
+
 ## Tailscale
 
-Enable tailscale (if already installed)
+Enable tailscale (if already installed):
 
-```bash
+```
 sudo systemctl enable --now tailscaled
 sudo tailscale up
-
-# Expose OpenCode Web UI over HTTPS via MagicDNS
-sudo tailscale serve --bg 4096
 ```
 
+Expose OpenCode and Copyparty over HTTPS via MagicDNS:
+
+```
+# OpenCode on standard HTTPS port 443
+sudo tailscale serve --bg 4096
+
+# Copyparty on HTTPS port 8443
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:3923
+
+# Check active serves
+tailscale serve status
+```
+
+Access them from any device on the tailnet:
+
+- OpenCode: `https://<server>.<tailnet>.ts.net`
+- Copyparty: `https://<server>.<tailnet>.ts.net:8443`
+
+Copyparty's `/workspaces` volume is the same directory OpenCode uses as `/root/workspaces`, so files uploaded or edited in either place appear in the other.
