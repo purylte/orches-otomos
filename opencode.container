@@ -2,7 +2,7 @@
 Description=OpenCode Web UI and Agent Server
 
 [Container]
-Image=ghcr.io/anomalyco/opencode:latest
+Image=hcr.io/anomalyco/opencode:2.5.1
 Exec=serve --hostname 0.0.0.0 --port 4096
 PublishPort=4096:4096
 
