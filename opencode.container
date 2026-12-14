@@ -10,8 +10,8 @@ Secret=opencode_password,type=env,target=OPENCODE_SERVER_PASSWORD
 
 Volume=opencode-data:/root/.local/share/opencode:Z
 Volume=opencode-config:/root/.config/opencode:Z
-Volume=opencode-workspaces:/workspaces:Z
-WorkingDir=/workspaces
+Volume=opencode-workspaces:/root/workspaces:Z
+WorkingDir=/root/workspaces
 
 [Service]
 Restart=on-failure
