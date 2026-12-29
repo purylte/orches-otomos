@@ -13,6 +13,12 @@ PodmanArgs=--pid host
 
 [Service]
 Restart=always
+# orches 0.1.0 listens on ~/.config/orches/socket via the mounted /var/lib/orches
+# volume and does not clean up a stale socket left behind by a reboot or an
+# unclean container stop. On the next boot it exits immediately with
+# "address already in use" and systemd gives up with start-limit-hit.
+# Remove any stale socket on the host before each start.
+ExecStartPre=/usr/bin/rm -f %h/.config/orches/socket
 
 [Install]
 WantedBy=default.target
