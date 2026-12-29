@@ -1,0 +1,19 @@
+# Quadlet template rendered by mcctl into
+# ~/.config/containers/systemd/mc-<name>.container.
+# Files under mc/ are ignored by orches; do not copy this file to the repo root.
+[Unit]
+Description=Minecraft server: @NAME@
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=@IMAGE@
+ContainerName=mc-@NAME@
+PublishPort=@PORT@:25565/tcp
+EnvironmentFile=@ENVFILE@
+Volume=@DATA@:/data:Z
+
+[Service]
+Restart=on-failure
+# First start may download a modpack and Java; allow time before systemd gives up.
+TimeoutStartSec=1800

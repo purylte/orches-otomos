@@ -1,0 +1,20 @@
+# playit.gg tunnel agent (static orches unit).
+# The secret is created by hand on the host before orches starts this unit:
+#   printf '%s' '<agent-secret>' | podman secret create playit_secret -
+[Unit]
+Description=playit.gg tunnel agent
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/playit-cloud/playit-agent:latest
+ContainerName=playit
+Network=host
+Secret=playit_secret,type=env,target=SECRET_KEY
+Volume=playit-data:/var/lib/playit
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

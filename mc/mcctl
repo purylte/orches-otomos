@@ -1,0 +1,415 @@
+#!/usr/bin/env bash
+# mcctl - dynamic Minecraft Quadlet instances for rootless Podman + systemd --user.
+#
+# Static infrastructure is managed by orches from the top level of this repo.
+# Files under mc/ are ignored by orches. This script renders mc/template.container
+# into ~/.config/containers/systemd/mc-<name>.container and stores per-instance
+# settings in /var/mnt/data/minecraft/instances/<name>.env. Each instance is a
+# plain rootless Quadlet, so Cockpit can start/stop/restart/log it and
+# cockpit-podman uses systemctl --user for lifecycle actions.
+#
+# Environment overrides (mostly useful for testing):
+#   MC_ROOT         default /var/mnt/data/minecraft
+#   MC_QUADLET_DIR  default ${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd
+#   MC_TEMPLATE     default <this script's directory>/template.container
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+MC_ROOT=${MC_ROOT:-/var/mnt/data/minecraft}
+QUADLET_DIR=${MC_QUADLET_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd}
+TEMPLATE=${MC_TEMPLATE:-$SCRIPT_DIR/template.container}
+
+INST_DIR="$MC_ROOT/instances"
+BACKUP_DIR="$MC_ROOT/backups"
+
+DEFAULT_IMAGE=${MC_DEFAULT_IMAGE:-docker.io/itzg/minecraft-server:java21}
+DEFAULT_MEMORY=${MC_DEFAULT_MEMORY:-6G}
+DEFAULT_PORT=${MC_DEFAULT_PORT:-25565}
+DEFAULT_MAX_PLAYERS=${MC_DEFAULT_MAX_PLAYERS:-7}
+DEFAULT_TZ=${MC_TIMEZONE:-Asia/Jakarta}
+KEEP_BACKUPS=${MC_BACKUP_KEEP:-7}
+[[ $KEEP_BACKUPS =~ ^[0-9]+$ ]] || KEEP_BACKUPS=7
+
+die() { printf 'mcctl: %s\n' "$*" >&2; exit 1; }
+info() { printf '%s\n' "$*"; }
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+validate_name() {
+  [[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+    die "instance name must use lowercase letters, digits, and hyphens: ${1:-<empty>}"
+}
+
+unit_of() { printf 'mc-%s.service' "$1"; }
+container_of() { printf 'mc-%s' "$1"; }
+quadlet_of() { printf '%s/mc-%s.container' "$QUADLET_DIR" "$1"; }
+envfile_of() { printf '%s/%s.env' "$INST_DIR" "$1"; }
+datadir_of() { printf '%s/%s' "$MC_ROOT" "$1"; }
+
+require_instance() {
+  local name=$1
+  validate_name "$name"
+  [ -f "$(quadlet_of "$name")" ] ||
+    die "unknown instance '$name' (no $(quadlet_of "$name"); see: mcctl ls)"
+}
+
+usage() {
+  cat <<'EOF'
+mcctl - Minecraft Quadlet instances (rootless Podman + systemd --user + Cockpit)
+
+Usage:
+  mcctl new <name> [options]       Create Quadlet + env file, then start it
+  mcctl ls                         List instances (port, memory, state, pack)
+  mcctl start|stop|restart <name>  Control the systemd user unit
+  mcctl console <name> [command...]  RCON console (interactive, or one command)
+  mcctl logs <name> [podman logs args...]  Show/follow container logs
+  mcctl edit <name>                Edit the instance env file
+  mcctl backup <name>              Create a tar.gz backup under backups/
+  mcctl rm <name> [--delete-data] [--yes]  Stop and remove an instance
+  mcctl help                       Show this help
+
+Options for `new`:
+  --type TYPE        itzg server type (default: MODRINTH; also PAPER, VANILLA,
+                     FABRIC, NEOFORGE, FORGE, AUTO_CURSEFORGE, ...)
+  --modpack SLUG     Modrinth slug or URL (MODRINTH_MODPACK); required for MODRINTH
+  --version VERSION  Minecraft version for non-Modrinth types (default: LATEST)
+  --memory SIZE      Java heap, e.g. 4G or 8G (default: 6G)
+  --port PORT        Host port mapped to container 25565 (default: 25565)
+  --image IMAGE      itzg image (default: docker.io/itzg/minecraft-server:java21)
+  --whitelist LIST   Comma-separated Java player names; enables the whitelist
+  --ops LIST         Comma-separated operator names
+  --max-players N    MAX_PLAYERS (default: 7)
+  --env KEY=VALUE    Extra itzg env var; repeatable (e.g. --env DIFFICULTY=hard)
+  --autostart        Add [Install] WantedBy=default.target (start at boot)
+  --no-start         Only create files; do not start the instance
+
+Examples:
+  mcctl new atm --modpack all-the-mods-10 --memory 8G --whitelist "alice,bob"
+  mcctl new paper --type PAPER --version LATEST --memory 4G --port 25566
+  mcctl console atm say "Server restarting in 5 minutes"
+  mcctl backup atm
+
+Notes:
+  * Instances may share host port 25565 as long as only one runs at a time
+    (this keeps a single playit.gg tunnel and address). Use distinct ports to
+    run several at once and add one playit tunnel per port.
+  * No [Install] section is added by default, so instances stay stopped after
+    reboot until started from Cockpit or with `mcctl start`.
+EOF
+}
+
+cmd_new() {
+  need sed
+  need systemctl
+  need podman
+  need od
+  [ $# -ge 1 ] || die "usage: mcctl new <name> [options] (try: mcctl help)"
+  local name=$1
+  shift
+  validate_name "$name"
+  [ -f "$TEMPLATE" ] || die "template not found: $TEMPLATE"
+
+  local type=MODRINTH modpack='' version=LATEST memory=$DEFAULT_MEMORY port=$DEFAULT_PORT
+  local image=$DEFAULT_IMAGE whitelist='' ops='' max_players=$DEFAULT_MAX_PLAYERS
+  local autostart=0 start=1
+  local -a extra_env=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --type) [ $# -ge 2 ] || die "--type needs a value"; type=$2; shift 2 ;;
+      --modpack) [ $# -ge 2 ] || die "--modpack needs a value"; modpack=$2; shift 2 ;;
+      --version) [ $# -ge 2 ] || die "--version needs a value"; version=$2; shift 2 ;;
+      --memory) [ $# -ge 2 ] || die "--memory needs a value"; memory=$2; shift 2 ;;
+      --port) [ $# -ge 2 ] || die "--port needs a value"; port=$2; shift 2 ;;
+      --image) [ $# -ge 2 ] || die "--image needs a value"; image=$2; shift 2 ;;
+      --whitelist) [ $# -ge 2 ] || die "--whitelist needs a value"; whitelist=$2; shift 2 ;;
+      --ops) [ $# -ge 2 ] || die "--ops needs a value"; ops=$2; shift 2 ;;
+      --max-players) [ $# -ge 2 ] || die "--max-players needs a value"; max_players=$2; shift 2 ;;
+      --env)
+        [ $# -ge 2 ] || die "--env needs KEY=VALUE"
+        [[ $2 == *=* ]] || die "--env expects KEY=VALUE, got: $2"
+        extra_env+=("$2")
+        shift 2
+        ;;
+      --autostart) autostart=1; shift ;;
+      --no-start) start=0; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown option: $1 (try: mcctl help)" ;;
+    esac
+  done
+
+  [ -n "$type" ] || die "--type cannot be empty"
+  [ -n "$image" ] || die "--image cannot be empty"
+  if [ "$type" = MODRINTH ] && [ -z "$modpack" ]; then
+    die "TYPE=MODRINTH requires --modpack <slug|url>"
+  fi
+  [[ $port =~ ^[0-9]+$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
+    die "invalid --port '$port' (use 1024-65535)"
+  [[ $memory =~ ^[0-9]+[mMgG]$ ]] || die "--memory expects e.g. 4G or 6144M"
+  [[ $max_players =~ ^[0-9]+$ ]] || die "--max-players must be a number"
+  [[ $version =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid --version '$version'"
+  if [[ $image =~ [[:space:]] ]]; then die "--image cannot contain spaces"; fi
+
+  local quadlet envf datadir
+  quadlet=$(quadlet_of "$name")
+  envf=$(envfile_of "$name")
+  datadir=$(datadir_of "$name")
+  if [ -e "$quadlet" ] || [ -e "$envf" ]; then
+    die "instance '$name' already exists (edit $(envfile_of "$name") or remove it first)"
+  fi
+
+  local old
+  shopt -s nullglob
+  for old in "$QUADLET_DIR"/mc-*.container; do
+    if [ "$old" = "$quadlet" ]; then
+      continue
+    fi
+    if grep -q "^PublishPort=$port:" "$old"; then
+      info "note: host port $port is also assigned to $(basename "$old" .container); only one of them can run at a time"
+      break
+    fi
+  done
+  shopt -u nullglob
+
+  mkdir -p "$QUADLET_DIR" "$INST_DIR" "$datadir"
+  chmod 700 "$INST_DIR"
+
+  local rcon_password
+  rcon_password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [ -n "$rcon_password" ] || die "failed to generate RCON password"
+
+  {
+    echo "# mcctl instance '$name' - edit freely, then: mcctl restart $name"
+    echo "EULA=TRUE"
+    echo "TYPE=$type"
+    if [ "$type" = MODRINTH ]; then
+      echo "MODRINTH_MODPACK=$modpack"
+    else
+      echo "VERSION=$version"
+    fi
+    echo "MEMORY=$memory"
+    echo "USE_AIKAR_FLAGS=true"
+    echo "MAX_PLAYERS=$max_players"
+    echo "ENABLE_RCON=true"
+    echo "RCON_PASSWORD=$rcon_password"
+    if [ -n "$whitelist" ]; then
+      echo "ENFORCE_WHITELIST=true"
+      echo "WHITELIST=$whitelist"
+    fi
+    if [ -n "$ops" ]; then
+      echo "OPS=$ops"
+    fi
+    local entry
+    for entry in "${extra_env[@]}"; do
+      echo "$entry"
+    done
+    echo "TZ=$DEFAULT_TZ"
+  } > "$envf"
+  chmod 600 "$envf"
+
+  sed -e "s|@NAME@|$name|g" \
+      -e "s|@IMAGE@|$image|g" \
+      -e "s|@PORT@|$port|g" \
+      -e "s|@ENVFILE@|$envf|g" \
+      -e "s|@DATA@|$datadir|g" \
+      "$TEMPLATE" > "$quadlet"
+  if [ "$autostart" = 1 ]; then
+    printf '\n[Install]\nWantedBy=default.target\n' >> "$quadlet"
+  fi
+
+  systemctl --user daemon-reload
+  if [ "$start" = 1 ]; then
+    if ! systemctl --user start "$(unit_of "$name")"; then
+      printf 'mcctl: start failed for %s; inspect: journalctl --user -u %s -n 50 --no-pager\n' \
+        "$(container_of "$name")" "$(unit_of "$name")" >&2
+      return 1
+    fi
+    info "started $(container_of "$name")"
+  fi
+
+  info "created instance '$name' (port $port, memory $memory, image $image)"
+  info "  quadlet: $quadlet"
+  info "  env:     $envf"
+  info "  console: mcctl console $name"
+  info "  cockpit: Podman containers -> $(container_of "$name")"
+}
+
+cmd_ls() {
+  shopt -s nullglob
+  local files=("$QUADLET_DIR"/mc-*.container)
+  if [ ${#files[@]} -eq 0 ]; then
+    info "no instances (create one: mcctl new <name> --modpack <slug>)"
+    shopt -u nullglob
+    return 0
+  fi
+  printf '%-14s %-6s %-6s %-9s %s\n' NAME PORT MEMORY STATE PACK
+  local f base name port mem state type pack envf
+  for f in "${files[@]}"; do
+    base=$(basename "$f" .container)
+    name=${base#mc-}
+    envf="$INST_DIR/$name.env"
+    port=$(sed -n 's/^PublishPort=\([0-9][0-9]*\):.*/\1/p' "$f" | head -n 1)
+    mem='-'
+    type=''
+    pack='-'
+    if [ -f "$envf" ]; then
+      mem=$(sed -n 's/^MEMORY=//p' "$envf" | head -n 1)
+      type=$(sed -n 's/^TYPE=//p' "$envf" | head -n 1)
+      if [ "$type" = MODRINTH ]; then
+        pack=$(sed -n 's/^MODRINTH_MODPACK=//p' "$envf" | head -n 1)
+      elif [ -n "$type" ]; then
+        pack=$type
+      fi
+    fi
+    state=$(systemctl --user is-active "$base.service" 2>/dev/null || true)
+    [ -n "$state" ] || state=inactive
+    printf '%-14s %-6s %-6s %-9s %s\n' "$name" "${port:-?}" "${mem:--}" "$state" "${pack:--}"
+  done
+  shopt -u nullglob
+}
+
+cmd_unit_action() {
+  local action=$1
+  shift
+  [ $# -eq 1 ] || die "usage: mcctl $action <name>"
+  local name=$1
+  require_instance "$name"
+  need systemctl
+  systemctl --user "$action" "$(unit_of "$name")"
+  info "$action: $(container_of "$name") is $(systemctl --user is-active "$(unit_of "$name")" 2>/dev/null || true)"
+}
+
+cmd_console() {
+  [ $# -ge 1 ] || die "usage: mcctl console <name> [command...]"
+  local name=$1
+  shift
+  require_instance "$name"
+  need podman
+  local c
+  c=$(container_of "$name")
+  if [ $# -eq 0 ]; then
+    exec podman exec -it "$c" rcon-cli
+  fi
+  podman exec -i "$c" rcon-cli "$@"
+}
+
+cmd_logs() {
+  [ $# -ge 1 ] || die "usage: mcctl logs <name> [podman logs args...]"
+  local name=$1
+  shift
+  require_instance "$name"
+  need podman
+  exec podman logs "$@" "$(container_of "$name")"
+}
+
+cmd_edit() {
+  [ $# -eq 1 ] || die "usage: mcctl edit <name>"
+  local name=$1
+  require_instance "$name"
+  "${EDITOR:-vi}" "$(envfile_of "$name")"
+  info "edit saved; apply with: mcctl restart $name"
+}
+
+cmd_backup() {
+  [ $# -eq 1 ] || die "usage: mcctl backup <name>"
+  local name=$1
+  require_instance "$name"
+  need systemctl
+  need podman
+  need tar
+  need date
+  local datadir
+  datadir=$(datadir_of "$name")
+  [ -d "$datadir" ] || die "data directory missing: $datadir"
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+
+  local file
+  file="$BACKUP_DIR/${name}-$(date +%Y%m%d-%H%M%S).tar.gz"
+  local running=0
+  if systemctl --user is-active --quiet "$(unit_of "$name")"; then
+    running=1
+    if ! podman exec "$(container_of "$name")" rcon-cli save-off >/dev/null 2>&1; then
+      printf 'mcctl: warning: RCON save-off failed; backup may be inconsistent\n' >&2
+    fi
+    podman exec "$(container_of "$name")" rcon-cli save-all flush >/dev/null 2>&1 || true
+    sleep 2
+  fi
+
+  local rc=0
+  tar -C "$MC_ROOT" -czf "$file" "$name" || rc=$?
+  if [ "$running" = 1 ]; then
+    podman exec "$(container_of "$name")" rcon-cli save-on >/dev/null 2>&1 || true
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f -- "$file"
+    die "backup failed (tar exit $rc)"
+  fi
+
+  local old
+  while IFS= read -r old; do
+    if [ -n "$old" ]; then
+      rm -f -- "$old"
+    fi
+  done < <(ls -1t "$BACKUP_DIR/${name}-"*.tar.gz 2>/dev/null | tail -n +"$((KEEP_BACKUPS + 1))")
+
+  info "backup: $file"
+}
+
+cmd_rm() {
+  local name='' delete_data=0 yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --delete-data) delete_data=1; shift ;;
+      --yes|-y) yes=1; shift ;;
+      -*) die "unknown option: $1" ;;
+      *)
+        [ -z "$name" ] || die "usage: mcctl rm <name> [--delete-data] [--yes]"
+        name=$1
+        shift
+        ;;
+    esac
+  done
+  [ -n "$name" ] || die "usage: mcctl rm <name> [--delete-data] [--yes]"
+  require_instance "$name"
+  need systemctl
+  need podman
+
+  if [ "$yes" != 1 ]; then
+    local reply=''
+    read -r -p "Remove instance '$name' (quadlet + env; data kept unless --delete-data)? [y/N] " reply || true
+    [[ $reply =~ ^[Yy]$ ]] || { info "aborted"; return 0; }
+  fi
+
+  systemctl --user stop "$(unit_of "$name")" 2>/dev/null || true
+  podman rm -f "$(container_of "$name")" >/dev/null 2>&1 || true
+  rm -f -- "$(quadlet_of "$name")" "$(envfile_of "$name")"
+  systemctl --user daemon-reload
+  if [ "$delete_data" = 1 ]; then
+    rm -rf -- "$(datadir_of "$name")"
+    rm -f -- "$BACKUP_DIR/${name}-"*.tar.gz
+    info "deleted data and backups for '$name'"
+  fi
+  info "removed instance '$name'"
+}
+
+main() {
+  local cmd=${1:-help}
+  shift || true
+  case "$cmd" in
+    new) cmd_new "$@" ;;
+    ls|list) cmd_ls "$@" ;;
+    start|stop|restart) cmd_unit_action "$cmd" "$@" ;;
+    console) cmd_console "$@" ;;
+    logs) cmd_logs "$@" ;;
+    edit) cmd_edit "$@" ;;
+    backup) cmd_backup "$@" ;;
+    rm|remove) cmd_rm "$@" ;;
+    help|-h|--help) usage ;;
+    *) die "unknown command '$cmd' (try: mcctl help)" ;;
+  esac
+}
+
+main "$@"
