@@ -11,6 +11,8 @@ My homelab containers, deployed with quadlet using [orches](https://github.com/o
 | Copyparty | 3923 | files at `/var/mnt/data/copyparty`, served as `/public`, `/shared`, `/workspaces` and private volumes |
 | OpenCode | 4096 | volumes `opencode-data`, `opencode-config`; workspace at `/var/mnt/data/copyparty/workspaces` mounted at `/root/workspaces` |
 
+Minecraft server instances are created dynamically outside orches (one Quadlet per modpack, managed from Cockpit and the `mcctl` helper). See [mc/README.md](mc/README.md).
+
 Three secrets are created by hand and never stored in git: `immich_db_password`, `copyparty_private` (copyparty accounts and private volumes), and `opencode_password` (Web UI login password).
 
 ## Setup

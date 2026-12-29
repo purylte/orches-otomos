@@ -1,0 +1,21 @@
+# Optional playit.gg agent. Copy to the repo root as playit.container AFTER creating
+# the Podman secret on the host:
+#   printf '%s' '<agent-secret>' | podman secret create playit_secret -
+# Then commit/push; orches syncs and starts it.
+[Unit]
+Description=playit.gg tunnel agent
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/playit-cloud/playit-agent:latest
+ContainerName=playit
+Network=host
+Secret=playit_secret,type=env,target=SECRET_KEY
+Volume=playit-data:/var/lib/playit
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
