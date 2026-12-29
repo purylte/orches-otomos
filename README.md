@@ -10,10 +10,11 @@ My homelab containers, deployed with quadlet using [orches](https://github.com/o
 | Immich | 2283 | library at `/var/mnt/data/immich/library`, DB in volume `immich-postgres` |
 | Copyparty | 3923 | files at `/var/mnt/data/copyparty`, served as `/public`, `/shared`, `/workspaces` and private volumes |
 | OpenCode | 4096 | volumes `opencode-data`, `opencode-config`; workspace at `/var/mnt/data/copyparty/workspaces` mounted at `/root/workspaces` |
+| playit.gg | outbound only (no published port) | volume `playit-data` (agent state), secret `playit_secret` |
 
 Minecraft server instances are created dynamically outside orches (one Quadlet per modpack, managed from Cockpit and the `mcctl` helper). See [mc/README.md](mc/README.md).
 
-Three secrets are created by hand and never stored in git: `immich_db_password`, `copyparty_private` (copyparty accounts and private volumes), and `opencode_password` (Web UI login password).
+Four secrets are created by hand and never stored in git: `immich_db_password`, `copyparty_private` (copyparty accounts and private volumes), `opencode_password` (Web UI login password), and `playit_secret` (playit.gg Docker agent secret from the playit.gg dashboard, used by `playit.container`).
 
 ## Setup
 
@@ -33,6 +34,9 @@ sudo chown -R $USER:$USER /var/mnt/data/immich/library /var/mnt/data/copyparty
 # Secrets, created before orches starts
 tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 | podman secret create immich_db_password -
 tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 | podman secret create opencode_password -
+
+# playit.gg Docker agent secret from https://playit.gg (needed by playit.container)
+printf '%s' '<agent-secret>' | podman secret create playit_secret -
 
 umask 077
 nano ~/copyparty-private.conf   # example in copyparty-private.example

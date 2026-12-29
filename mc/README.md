@@ -19,8 +19,8 @@ static while modpacks can be added, edited, and removed freely at runtime.
   only the Minecraft JVM uses memory. Cockpit is the GUI.
 - **Adding or switching a modpack needs no git commit** — `mcctl new` creates
   the instance; edit its env file and restart to change pack/version.
-- **orches stays clean** — only base services (+ optional `playit.container`)
-  live at the repo root.
+- **orches stays clean** — only static base services live at the repo root;
+  Minecraft instances (and their Quadlets) are created dynamically.
 
 ## Files
 
@@ -28,7 +28,7 @@ static while modpacks can be added, edited, and removed freely at runtime.
 | --- | --- |
 | `template.container` | Quadlet template rendered by `mcctl` |
 | `mcctl` | Create/list/start/stop/console/backup/remove instances |
-| `playit.container.example` | Copy to the repo root to enable playit.gg tunnelling |
+| `../playit.container` | Static playit.gg agent at the repo root, deployed by orches like the other services (needs `playit_secret`) |
 
 ## One-time host setup
 
@@ -134,23 +134,23 @@ servers.
 
 ## playit.gg (no tailnet invites, no port forwarding)
 
-`mcctl` does not manage playit; it is a static agent unit you add to orches.
+`mcctl` does not manage playit; `playit.container` at the repo root is a
+normal static orches unit (like Immich/Copyparty). Its `playit_secret` is
+created by hand and never stored in git.
 
 1. Create a free playit.gg account and a **Docker agent**; copy its secret key.
-2. On the host create the Podman secret:
+2. On the host, **before** orches starts `playit`, create the Podman secret:
 
    ```bash
    printf '%s' '<agent-secret>' | podman secret create playit_secret -
    ```
 
-3. Enable the unit in the repo and push (orches syncs within 2 minutes):
+   The unit fails and retries until this secret exists. If orches already
+   synced before the secret was created, it will recover on the next restart
+   (`systemctl --user restart playit`), or trigger a sync with
+   `podman exec systemd-orches orches sync`.
 
-   ```bash
-   cp mc/playit.container.example playit.container
-   git add playit.container && git commit -m "Add playit.gg agent" && git push
-   ```
-
-4. In the playit dashboard add a **Minecraft Java** tunnel:
+3. In the playit dashboard add a **Minecraft Java** tunnel:
    local address `127.0.0.1`, local port `25565` (or your instance's host port).
    Share the `*.joinmc.link` address with friends.
 

@@ -1,7 +1,6 @@
-# Optional playit.gg agent. Copy to the repo root as playit.container AFTER creating
-# the Podman secret on the host:
+# playit.gg tunnel agent (static orches unit).
+# The secret is created by hand on the host before orches starts this unit:
 #   printf '%s' '<agent-secret>' | podman secret create playit_secret -
-# Then commit/push; orches syncs and starts it.
 [Unit]
 Description=playit.gg tunnel agent
 Wants=network-online.target
